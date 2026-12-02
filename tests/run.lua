@@ -811,6 +811,86 @@ pandoc.system.with_temporary_directory("mdz-lua-tests", function(tmp)
   end)
 end)
 
+-- mermaid.lua. Drawing needs the Mermaid CLI and a browser, so that test runs
+-- only where mmdc does; leaving the source when it can't is tested everywhere.
+pandoc.system.with_temporary_directory("mdz-mermaid-tests", function(tmp)
+  local function t(name) return tmp .. "/" .. name end
+  write_file(t("diagram.md"), "# D\n\n```mermaid\nflowchart TD\n  accTitle: Two boxes\n  A --> B\n```\n\n```js\nlet a = 1\n```\n")
+  -- Runs pandoc with MDZ_MERMAID_CLI set to cli.
+  local function with_cli(cli, args)
+    local cmd = q(PANDOC) .. " " .. args .. " 2>&1"
+    cmd = (windows and ('set "MDZ_MERMAID_CLI=' .. cli .. '" && ') or ("MDZ_MERMAID_CLI='" .. cli .. "' ")) .. cmd
+    if windows then cmd = '"' .. cmd .. '"' end
+    local p = assert(io.popen(cmd, "r"))
+    local out = p:read("a")
+    local ok = p:close()
+    return ok == true, out
+  end
+
+  check("mermaid.lua: without the Mermaid CLI, diagrams stay as source", function()
+    local ok, out = with_cli("no-such-mmdc", "--lua-filter mermaid.lua " .. q(t("diagram.md")) .. " -t markdown -s")
+    eq(ok, true, "pandoc still succeeds")
+    has(out, "can't run no-such-mmdc")
+    has(out, "Mermaid diagrams: ", "the report in the metadata")
+    has(out, "None of 1 drawn: can")
+    has(out, "``` mermaid")
+    has(out, "let a = 1")
+  end)
+
+  check("mermaid.lua: the report names no one's home folder", function()
+    local home = os.getenv(windows and "USERPROFILE" or "HOME")
+    local cli = home .. (windows and "\\no-such-folder\\mmdc.cmd" or "/no-such-folder/mmdc")
+    local _, out = with_cli(cli, "--lua-filter mermaid.lua " .. q(t("diagram.md")) .. " -t markdown -s")
+    local report = out:match("Mermaid diagrams:(.-)\n%-%-%-")
+    assert(report, "a report:\n" .. out)
+    lacks(report, home, "the home folder")
+  end)
+
+  -- Runs pandoc with environment variables `vars` set.
+  local function with_env(vars, args)
+    local cmd = q(PANDOC) .. " " .. args .. " 2>&1"
+    for name, value in pairs(vars) do
+      cmd = (windows and ('set "' .. name .. "=" .. value .. '" && ') or (name .. "='" .. value .. "' ")) .. cmd
+    end
+    if windows then cmd = '"' .. cmd .. '"' end
+    local p = assert(io.popen(cmd, "r"))
+    local out = p:read("a")
+    p:close()
+    return out
+  end
+
+  check("mermaid.lua: uses pictures another program drew, and their reasons", function()
+    write_file(t("two.md"), "```mermaid\nflowchart LR\n  A --> B\n```\n\n```mermaid\nflowchart LR\n  A[[[\n```\n")
+    local given = t("given")
+    pandoc.system.make_directory(given, true)
+    write_file(given .. "/" .. pandoc.sha1("flowchart LR\n  A --> B") .. ".png", PNG)
+    write_file(given .. "/" .. pandoc.sha1("flowchart LR\n  A[[[") .. ".txt", "Parse error on line 2\n")
+    local out = with_env({ MDZ_MERMAID_PICTURES = given, MDZ_MERMAID_PICTURES_BY = "Test Studio 1.0", MDZ_MERMAID_CLI = "no-such-mmdc" },
+      "--lua-filter mermaid.lua " .. q(t("two.md")) .. " -t markdown -s")
+    has(out, "1 of 2 drawn as pictures by Test Studio 1.0.")
+    has(out, "left as source: Parse error on line 2")
+    has(out, "](mermaid/", "the given picture")
+    lacks(out, "no-such-mmdc", "mmdc isn't run")
+  end)
+
+  local probe = io.popen(windows and '"mmdc.cmd --version 2>&1"' or "mmdc --version 2>&1", "r")
+  local mmdc = probe and probe:read("a"):match("^%d+%.%d+")
+  if probe then probe:close() end
+  if not mmdc then
+    print("skip mermaid.lua: drawing (no mmdc)")
+    return
+  end
+  check("mermaid.lua: draws each diagram as a picture", function()
+    pandoc_ok("--lua-filter mermaid.lua " .. q(t("diagram.md")) .. " -o " .. q(t("diagram.docx")))
+    has(zip_names(read_file(t("diagram.docx"))), "word/media/", "a picture in the Word file")
+    local out = pandoc_ok("--lua-filter mermaid.lua " .. q(t("diagram.md")) .. " -t markdown -s")
+    has(out, "Mermaid diagrams: 1 of 1 drawn as pictures by Mermaid CLI ", "the report in the metadata")
+    has(out, "![Two boxes](mermaid/", "accTitle is the alt text")
+    lacks(out, "``` mermaid")
+    has(out, "let a = 1", "other code stays")
+  end)
+end)
+
 print(string.format("\n%d passed, %d failed", passed, #failed))
 for _, f in ipairs(failed) do print("\n" .. f) end
 os.exit(#failed == 0 and 0 or 1)

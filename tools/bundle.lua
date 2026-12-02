@@ -31,7 +31,7 @@ local function add(name, path)
   entries[#entries + 1] = pandoc.zip.Entry(top .. name, read(path))
 end
 
-for _, f in ipairs({ "mdz.lua", "docx.lua", "mdz-links.lua", "mdz-images.lua", "README.md", "CHANGELOG.md", "LICENSE" }) do
+for _, f in ipairs({ "mdz.lua", "docx.lua", "mdz-links.lua", "mdz-images.lua", "mermaid.lua", "README.md", "CHANGELOG.md", "LICENSE" }) do
   add(f, f)
 end
 

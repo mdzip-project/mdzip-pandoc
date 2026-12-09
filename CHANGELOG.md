@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.9.1] - 2026-12-08
 
 - Reading with `+combine`: identifiers stay unique when a document's prefixed name is already taken. A heading `## Notes` in `part.md` became `part--notes` even when the entry point had its own `{#part--notes}`, so the output had two headings with that identifier and links to the child's went to the entry point's. The child's is now numbered (`part--notes-2`), and links to it follow. Reported by chcbz in jgm/pandoc discussions/12084.
 

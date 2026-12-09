@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- Reading: an `.mdz` can carry its bibliography and citation style. The `bibliography` (`.bib`, `.bibtex`, CSL JSON `.json`, CSL YAML `.yaml`) and `csl` files the front matter names are found relative to the document's folder in the archive and read from there, so `pandoc -f mdz.lua+pandoc --citeproc paper.mdz -o paper.docx` builds the references with nothing extracted. Paths not in the archive are left as they are, so a bibliography on disk still works. The manifest can name them too (`"pandoc": { "bibliography": ..., "csl": ... }`). Citations need `+pandoc`, Pandoc's Markdown; a document that names a bibliography and is read without it warns. `--citeproc` is still given on the command line. Asked for by iandol in jgm/pandoc discussions/12084 (#5).
+- Reading with `+combine`: every document's `bibliography` is kept, each resolved from its own folder, so a chapter's citations find their references; the first `csl` named is the citation style, with a warning when another document names a different one. Other front matter in the other documents is still ignored.
+- Writing: the document's `bibliography` and `csl` files are packaged under `references/` and recorded in the manifest, and citations are written as `[@key]` instead of escaped text, so the `.mdz` reads back with `+pandoc --citeproc`.
+
 ## [0.9.1] - 2026-12-08
 
 - Reading with `+combine`: identifiers stay unique when a document's prefixed name is already taken. A heading `## Notes` in `part.md` became `part--notes` even when the entry point had its own `{#part--notes}`, so the output had two headings with that identifier and links to the child's went to the entry point's. The child's is now numbered (`part--notes-2`), and links to it follow. Reported by chcbz in jgm/pandoc discussions/12084.

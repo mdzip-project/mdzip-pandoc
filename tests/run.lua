@@ -242,6 +242,24 @@ pandoc.system.with_temporary_directory("mdz-lua-tests", function(tmp)
     assert(not out:find('href="[^"]*%.md[#"]'), "no links to .md files left:\n" .. out)
   end)
 
+  check("read: +combine keeps identifiers unique when a prefixed one is taken", function()
+    -- The entry point already uses part--notes, the name part.md's "Notes" would get.
+    write_file(t("clash.mdz"), assert(mdzip.create({
+      files = {
+        { path = "index.md", text = "## Entry Notes {#part--notes}\n\nEntry-only content.\n\n[Child Notes](part.md#notes), [mine](#part--notes).\n" },
+        { path = "part.md", text = "## Notes\n\nChild-only content.\n\n## Notes again {#notes-2}\n" },
+      },
+    })))
+    local out = pandoc_ok("-f mdz.lua+combine " .. q(t("clash.mdz")) .. " -t html")
+    local _, n = out:gsub('id="part%-%-notes"', "")
+    eq(n, 1, "one part--notes target")
+    has(out, '<h2 id="part--notes">Entry Notes</h2>', "the entry point keeps its identifier")
+    has(out, '<h2 id="part--notes-2">Notes</h2>', "the child's is numbered")
+    has(out, 'href="#part--notes-2"', "the link follows the child's identifier")
+    has(out, 'href="#part--notes"', "the entry point's own link still points at its heading")
+    has(out, 'id="part--notes-2-2"', "a numbered name already taken is numbered again")
+  end)
+
   check("read: +combine resolves images against each document", function()
     local out = pandoc_ok("-f mdz.lua+combine " .. q(t("book.mdz")) .. " -t html --embed-resources -s")
     lacks(out, "image not in the archive")

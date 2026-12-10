@@ -961,6 +961,27 @@ pandoc.system.with_temporary_directory("mdz-lua-tests", function(tmp)
     has(pandoc_ok("-f markdown " .. q(t("odd.md")) .. " -t mdz.lua -o " .. q(t("odd.mdz"))),
       "not a bibliography or citation style")
     lacks(zip_names(read_file(t("odd.mdz"))), "references/", "nothing packaged")
+    -- A .json or .csl that isn't one: settings or credentials.
+    write_file(t("creds.json"), '{"client_secret": "TOP SECRET"}')
+    write_file(t("fake.csl"), "TOP SECRET")
+    write_file(t("creds.md"), "---\nbibliography: " .. t("creds.json"):gsub("\\", "/") .. "\ncsl: "
+      .. t("fake.csl"):gsub("\\", "/") .. "\n---\n\nText.\n")
+    local warned2 = pandoc_ok("-f markdown " .. q(t("creds.md")) .. " -t mdz.lua -o " .. q(t("creds.mdz")))
+    has(warned2, "its contents aren't a bibliography or citation style")
+    lacks(read_file(t("creds.mdz")), "TOP SECRET")
+  end)
+
+  check("citations: an empty ::: {#refs} placeholder isn't citeproc output, and stays", function()
+    write_file(t("placed.md"), "---\nbibliography: " .. t("cite-src.bib"):gsub("\\", "/")
+      .. "\n---\n\nAs shown [@doe2020, p. 3].\n\n::: {#refs}\n:::\n\nAfter the references.\n")
+    pandoc_ok("-f markdown " .. q(t("placed.md")) .. " -t mdz.lua -o " .. q(t("placed.mdz")))
+    local md = assert(assert(mdzip.open(read_file(t("placed.mdz")))):read_text("index.md"))
+    has(md, "[@doe2020, p.", "the citation, unescaped")
+    has(md, '<div id="refs"></div>', "the placeholder")
+    local out = pandoc_ok("-f mdz.lua+pandoc --citeproc " .. q(t("placed.mdz")) .. " -t plain --wrap=none")
+    has(out, "(Doe 2020, 3)")
+    local refs, after = out:find("Example Press", 1, true), out:find("After the references", 1, true)
+    if not (refs and after and refs < after) then error("references not where the placeholder is:\n" .. out) end
   end)
 
   check("citations: written with --citeproc, the rendered text is kept, the references once", function()
@@ -990,6 +1011,16 @@ pandoc.system.with_temporary_directory("mdz-lua-tests", function(tmp)
     lacks(names, "images/", "no image from disk")
     lacks(names, "references/", "no bibliography from disk")
     lacks(read_file(t("sneaky-out.mdz")), "TOP SECRET")
+    -- The same archive under another name, and from stdin: the reader's mark
+    -- says it came from an archive, not the file name.
+    write_file(t("sneaky.zip"), read_file(t("sneaky.mdz")))
+    pandoc_ok("--resource-path=" .. q(t("sub")) .. " -f mdz.lua " .. q(t("sneaky.zip"))
+      .. " -t mdz.lua -o " .. q(t("renamed-out.mdz")))
+    lacks(read_file(t("renamed-out.mdz")), "TOP SECRET", "renamed .zip")
+    pandoc_ok("--resource-path=" .. q(t("sub")) .. " -f mdz.lua -t mdz.lua -o " .. q(t("stdin-out.mdz"))
+      .. " < " .. q(t("sneaky.mdz")))
+    lacks(read_file(t("stdin-out.mdz")), "TOP SECRET", "from stdin")
+    has(zip_names(read_file(t("stdin-out.mdz"))), "index.md", "stdin was read")
     -- The same picture from a Markdown file is packaged as before.
     write_file(t("sub/plain.md"), "![x](../secret.png)\n")
     pandoc_ok("--resource-path=" .. q(t("sub")) .. " " .. q(t("sub/plain.md")) .. " -t mdz.lua -o " .. q(t("plain.mdz")))

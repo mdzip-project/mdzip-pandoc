@@ -725,11 +725,37 @@ function ByteStringReader(input, opts)
     local same = function(text) return text:gsub("%s+", " "):match("^%s*(.-)%s*$"):lower() end
     if same(stringify(first.content)) == same(title) then doc.blocks:remove(1) end
   end
+  -- Tells mdz.lua's writer the document came from an archive, whatever the
+  -- file was called or if it came from stdin: writing it again packages only
+  -- the archive's own files, never a disk file a path points to (../secret.png).
+  -- Set last, so front matter can't change it.
+  doc.meta["mdz-from-archive"] = true
   return doc
 end
 
 ---------------------------------------------------------------------------
 -- Writing
+
+-- Whether a bibliography or style file holds what its extension says: CSL
+-- JSON is an array of entries, CSL YAML has a references list, a .csl is a
+-- CSL style. Credentials and settings are often .json or .yaml too, and a
+-- bibliography path that names one isn't packaged.
+local function citation_data(src, contents)
+  local ext = (src:match("%.([^./\\]+)$") or ""):lower()
+  if ext == "json" then
+    local ok, v = pcall(pandoc.json.decode, contents, false)
+    if not ok or type(v) ~= "table" then return false end
+    for k, item in pairs(v) do
+      if type(k) ~= "number" or type(item) ~= "table" or item.id == nil then return false end
+    end
+    return true
+  elseif ext == "yaml" or ext == "yml" then
+    return ("\n" .. contents):find("\nreferences:") ~= nil
+  elseif ext == "csl" then
+    return contents:find("<style", 1, true) ~= nil and contents:find("purl.org/net/xbiblio/csl", 1, true) ~= nil
+  end
+  return true
+end
 
 local function writer_format(opts)
   local ext = opts.extensions
@@ -1390,12 +1416,26 @@ function ByteStringWriter(doc, opts)
   -- Written with --citeproc, the citations and reference list are already
   -- rendered: the text is kept, not the [@key] (below), or reading the .mdz
   -- with --citeproc would add the references a second time.
+  -- Only citeproc's output has these classes: an empty ::: {#refs} is where
+  -- the author wants the references put, not a sign citeproc ran.
   local cited = false
   doc:walk({
     Div = function(div)
-      if div.identifier == "refs" or div.classes:includes("csl-bib-body") then cited = true end
+      if div.classes:includes("csl-bib-body") or div.classes:includes("csl-entry") then cited = true end
     end,
   })
+  -- That placeholder: GFM and CommonMark drop an empty Div, and so does
+  -- -html_formatting, so it's kept as HTML, which Pandoc's Markdown reads
+  -- back as the Div.
+  if not cited then
+    doc = doc:walk({
+      Div = function(div)
+        if div.identifier == "refs" and #div.content == 0 then
+          return pandoc.RawBlock("html", '<div id="refs"></div>')
+        end
+      end,
+    })
+  end
   -- A heading with only pictures in it (a logo Word anchored to a heading)
   -- isn't a heading: no empty entry in the outline.
   doc = doc:walk({
@@ -1427,7 +1467,7 @@ function ByteStringWriter(doc, opts)
   -- reader put the archive's files there. A path it didn't find there points
   -- outside the archive (../secret.png), and isn't fetched from disk, so an
   -- archive can't pull the converting computer's files into the new one.
-  local from_archive = false
+  local from_archive = doc.meta["mdz-from-archive"] == true
   for _, f in ipairs(PANDOC_STATE.input_files or {}) do
     if f:lower():match("%.mdz$") then from_archive = true end
   end
@@ -1501,7 +1541,10 @@ function ByteStringWriter(doc, opts)
           local ok, _, data = pcall(pandoc.mediabag.fetch, src)
           if ok then contents = data end
         end
-        if contents then
+        if contents and not citation_data(src, contents) then
+          warn(key .. " file not packaged, its contents aren't a bibliography or citation style: " .. src)
+          found = false
+        elseif contents then
           local name = image_name(src)
           local base, dot = name:match("^(.*)(%.[^.]+)$")
           local candidate, n = "references/" .. name, 1

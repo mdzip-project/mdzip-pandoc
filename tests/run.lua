@@ -866,18 +866,20 @@ pandoc.system.with_temporary_directory("mdz-lua-tests", function(tmp)
   check("citations: CSL JSON and a custom .csl from the archive, as a list", function()
     write_file(t("styled.mdz"), assert(mdzip.create({
       files = {
-        { path = "index.md", text = "---\nbibliography:\n  - refs/doe.bib\n  - ./refs/roe.json\ncsl: styles/test.csl\n---\n\n"
-          .. "Both [@doe2020; @roe2019].\n" },
+        { path = "index.md", text = "---\nbibliography:\n  - refs/doe.bib\n  - ./refs/roe.json\n  - refs/moe.ris\ncsl: styles/test.csl\n---\n\n"
+          .. "Both [@doe2020; @roe2019]. And [@moe2018].\n" },
+        { path = "refs/moe.ris", text = "TY  - BOOK\nID  - moe2018\nAU  - Moe, Mary\nTI  - Notes on Rivers\nPY  - 2018\nER  - \n" },
         { path = "refs/doe.bib", text = BIB },
         { path = "refs/roe.json", text = CSL_JSON },
         { path = "styles/test.csl", text = CSL },
       },
     })))
-    local out = pandoc_ok("-f mdz.lua+pandoc --citeproc " .. q(t("styled.mdz")) .. " -t plain")
+    local out = pandoc_ok("-f mdz.lua+pandoc --citeproc " .. q(t("styled.mdz")) .. " -t plain --wrap=none")
     has(out, "CITE[A book about things", "the style's citation")
     has(out, "Fields and Waves]", "the CSL JSON entry")
     has(out, "REF Jane Doe", "the style's bibliography")
     has(out, "REF Richard Roe")
+    has(out, "CITE[Notes on Rivers]", "the RIS entry")
   end)
 
   check("citations: a path not in the archive is left as it is", function()
@@ -897,6 +899,13 @@ pandoc.system.with_temporary_directory("mdz-lua-tests", function(tmp)
     local out = pandoc_ok("-f mdz.lua --citeproc " .. q(t("paper.mdz")) .. " -t plain")
     has(out, "add +pandoc", "the warning")
     lacks(pandoc_ok("-f mdz.lua " .. q(t("sample.mdz")) .. " -t plain"), "add +pandoc", "no bibliography, no warning")
+    write_file(t("email.mdz"), assert(mdzip.create({
+      files = {
+        { path = "index.md", text = "---\nbibliography: refs.bib\n---\n\nWrite to jane@example.com.\n" },
+        { path = "refs.bib", text = BIB },
+      },
+    })))
+    lacks(pandoc_ok("-f mdz.lua " .. q(t("email.mdz")) .. " -t plain"), "add +pandoc", "an email address isn't a citation")
   end)
 
   check("citations: +combine keeps each document's bibliography, one style", function()
@@ -946,6 +955,45 @@ pandoc.system.with_temporary_directory("mdz-lua-tests", function(tmp)
     local warned = pandoc_ok("-f markdown " .. q(t("lost.md")) .. " -t mdz.lua -o " .. q(t("lost.mdz")))
     has(warned, "bibliography file not found, not packaged: no-such.bib")
     eq(assert(mdzip.open(read_file(t("lost.mdz")))):manifest().pandoc, nil)
+    -- Only bibliography and citation style files.
+    write_file(t("notes.txt"), "private")
+    write_file(t("odd.md"), "---\nbibliography: " .. t("notes.txt"):gsub("\\", "/") .. "\n---\n\nText.\n")
+    has(pandoc_ok("-f markdown " .. q(t("odd.md")) .. " -t mdz.lua -o " .. q(t("odd.mdz"))),
+      "not a bibliography or citation style")
+    lacks(zip_names(read_file(t("odd.mdz"))), "references/", "nothing packaged")
+  end)
+
+  check("citations: written with --citeproc, the rendered text is kept, the references once", function()
+    pandoc_ok("-f markdown --citeproc " .. q(t("cited.md")) .. " -t mdz.lua -o " .. q(t("rendered.mdz")))
+    local md = assert(assert(mdzip.open(read_file(t("rendered.mdz")))):read_text("index.md"))
+    has(md, "CITE\\[A book about things\\]", "the rendered citation, GFM-escaped")
+    lacks(md, "[@doe2020", "the citation key")
+    local out = pandoc_ok("-f mdz.lua+pandoc --citeproc " .. q(t("rendered.mdz")) .. " -t plain")
+    local _, n = out:gsub("REF Jane Doe", "")
+    eq(n, 1, "times the reference appears")
+  end)
+
+  check("writing from an .mdz: files outside the archive aren't packaged from disk", function()
+    pandoc.system.make_directory(t("sub"), true)
+    write_file(t("secret.txt"), "TOP SECRET")
+    write_file(t("secret.png"), "TOP SECRET")
+    write_file(t("secret.bib"), BIB)
+    local abs = t("secret.bib"):gsub("\\", "/")
+    write_file(t("sneaky.mdz"), assert(mdzip.create({
+      files = { { path = "index.md", text = "---\nbibliography:\n  - ../secret.txt\n  - " .. abs .. "\n---\n\n"
+        .. "![x](../secret.png)\n\n<img src=\"../secret.png\">\n" } },
+    })))
+    local out = pandoc_ok("--resource-path=" .. q(t("sub")) .. " -f mdz.lua " .. q(t("sneaky.mdz"))
+      .. " -t mdz.lua -o " .. q(t("sneaky-out.mdz")))
+    has(out, "image not found, left as a link: ../secret.png")
+    local names = zip_names(read_file(t("sneaky-out.mdz")))
+    lacks(names, "images/", "no image from disk")
+    lacks(names, "references/", "no bibliography from disk")
+    lacks(read_file(t("sneaky-out.mdz")), "TOP SECRET")
+    -- The same picture from a Markdown file is packaged as before.
+    write_file(t("sub/plain.md"), "![x](../secret.png)\n")
+    pandoc_ok("--resource-path=" .. q(t("sub")) .. " " .. q(t("sub/plain.md")) .. " -t mdz.lua -o " .. q(t("plain.mdz")))
+    has(zip_names(read_file(t("plain.mdz"))), "images/secret.png")
   end)
 end)
 

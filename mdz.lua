@@ -334,7 +334,8 @@ local strip_raw_html = {
 
 local CITE_MIME = {
   bib = "application/x-bibtex", bibtex = "application/x-bibtex", json = "application/json",
-  yaml = "text/yaml", yml = "text/yaml", csl = "application/xml",
+  yaml = "text/yaml", yml = "text/yaml", ris = "application/x-research-info-systems",
+  csl = "application/xml",
 }
 
 -- A metadata value naming several files: a YAML or JSON list, not the
@@ -618,7 +619,9 @@ function ByteStringReader(input, opts)
     local function here(src, quiet) return load(path, src, quiet) end
     local parsed = pandoc.read(text, fmt, opts)
     citation_files(archive, parsed.meta, path:match("^(.*/)") or "", loaded)
-    if text:find("@[%w_]") then may_cite = true end
+    -- Citation syntax: @key at the start of a word, or after [ ; or -, not
+    -- an email address.
+    if text:find("^@[%w_{]") or text:find("[%s%[;%-]@[%w_{]") then may_cite = true end
     if opts.extensions:includes("raw_html") then
       parsed = parsed:walk(html_to_native)
     else
@@ -1384,6 +1387,15 @@ function ByteStringWriter(doc, opts)
   end
   local ext = opts.extensions
   doc = reread_split_drawings(doc) or doc
+  -- Written with --citeproc, the citations and reference list are already
+  -- rendered: the text is kept, not the [@key] (below), or reading the .mdz
+  -- with --citeproc would add the references a second time.
+  local cited = false
+  doc:walk({
+    Div = function(div)
+      if div.identifier == "refs" or div.classes:includes("csl-bib-body") then cited = true end
+    end,
+  })
   -- A heading with only pictures in it (a logo Word anchored to a heading)
   -- isn't a heading: no empty entry in the outline.
   doc = doc:walk({
@@ -1411,6 +1423,14 @@ function ByteStringWriter(doc, opts)
   local files = {}
   local by_src, used = {}, {}
   local missing = {}
+  -- From an .mdz, everything the document can use is in the media bag: the
+  -- reader put the archive's files there. A path it didn't find there points
+  -- outside the archive (../secret.png), and isn't fetched from disk, so an
+  -- archive can't pull the converting computer's files into the new one.
+  local from_archive = false
+  for _, f in ipairs(PANDOC_STATE.input_files or {}) do
+    if f:lower():match("%.mdz$") then from_archive = true end
+  end
 
   local function package(src, quiet)
     if by_src[src] ~= nil then return by_src[src] or nil end
@@ -1420,7 +1440,7 @@ function ByteStringWriter(doc, opts)
       return nil
     end
     local mt, contents = pandoc.mediabag.lookup(src)
-    if not contents then
+    if not contents and (not from_archive or src:match("^data:")) then
       local ok, fetched_mt, data = pcall(pandoc.mediabag.fetch, src)
       if ok then mt, contents = fetched_mt, data end
     end
@@ -1469,9 +1489,15 @@ function ByteStringWriter(doc, opts)
     local stored = {}
     for _, src in ipairs(path_list(meta[key])) do
       local found = by_src[src]
+      if found == nil and not CITE_MIME[(src:match("%.([^./\\]+)$") or ""):lower()] then
+        warn(key .. " file not packaged, not a bibliography or citation style (.bib, .bibtex, .json, .yaml, "
+          .. ".yml, .ris, .csl): " .. src)
+        found = false
+        by_src[src] = false
+      end
       if found == nil then
         local _, contents = pandoc.mediabag.lookup(src)
-        if not contents and not src:match("^[a-zA-Z][a-zA-Z0-9+.-]+:") then
+        if not contents and not from_archive and not src:match("^[a-zA-Z][a-zA-Z0-9+.-]+:") then
           local ok, _, data = pcall(pandoc.mediabag.fetch, src)
           if ok then contents = data end
         end
@@ -1512,9 +1538,11 @@ function ByteStringWriter(doc, opts)
   -- A figure holding just an image becomes a plain image paragraph instead,
   -- with its caption, if it has one, as a paragraph under it.
   local format = writer_format(opts)
+  if cited then
+    doc = doc:walk({ Cite = function(cite) return cite.content end })
   -- GFM and CommonMark have no citations either, and would escape [@key] as
   -- text; it's kept as Pandoc writes it, so reading with +pandoc finds it.
-  if format ~= "markdown" then
+  elseif format ~= "markdown" then
     doc = doc:walk({
       Cite = function(cite)
         local md = pandoc.write(pandoc.Pandoc({ pandoc.Plain({ cite }) }), "markdown",

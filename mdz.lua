@@ -8,8 +8,10 @@ Reading converts the archive's entry point (spec 5.5), or the document named
 by the MDZ_DOCUMENT environment variable (its path in the archive, such as
 chapters/install.md). Its images come from inside the archive and go into
 Pandoc's media bag, so Word, EPUB and HTML output (with --embed-resources)
-include them. Writing packages the document as index.md plus every image it
-uses, under images/.
+include them. The bibliography and citation style the front matter names
+(bibliography, csl) are read from the archive too, for --citeproc. Writing
+packages the document as index.md plus every image it uses, under images/,
+and its bibliography and citation style under references/.
 
 Switches (add to the format, as in -f mdz.lua+gfm):
   gfm            read or write GitHub-Flavored Markdown (writing uses it by default)
@@ -324,6 +326,81 @@ local strip_raw_html = {
   CodeBlock = clean_attr, Table = clean_attr, Figure = clean_attr,
 }
 
+-- Citations: the bibliography and citation style an archive carries. Pandoc's
+-- citeproc loads the `bibliography` and `csl` files the metadata names the
+-- way it loads images, media bag first, so the reader puts the archive's
+-- copies there and points the metadata at them. --citeproc is still the
+-- user's to give: a reader can't turn it on.
+
+local CITE_MIME = {
+  bib = "application/x-bibtex", bibtex = "application/x-bibtex", json = "application/json",
+  yaml = "text/yaml", yml = "text/yaml", ris = "application/x-research-info-systems",
+  csl = "application/xml",
+}
+
+-- A metadata value naming several files: a YAML or JSON list, not the
+-- inlines of a single path.
+local function is_list(value)
+  local t = pandoc.utils.type(value)
+  return type(value) == "table" and t ~= "Inlines" and t ~= "Blocks" and t ~= "string"
+end
+
+-- A metadata value naming one file or several, as a list of strings.
+local function path_list(value)
+  if value == nil then return {} end
+  if type(value) == "string" then return { value } end
+  if not is_list(value) then return { stringify(value) } end
+  local out = {}
+  for _, v in ipairs(value) do out[#out + 1] = type(v) == "string" and v or stringify(v) end
+  return out
+end
+
+-- A file path in metadata (not a URL: no percent-decoding, no #fragment), as
+-- the archive entry it names from the folder `dir` ("" or "docs/"), or nil:
+-- absolute, a URL, outside the archive or not in it.
+local function archive_file(archive, dir, path)
+  path = path:gsub("\\", "/")
+  if path == "" or path:match("^/") or path:match("^~") or path:match("^%a[%w+.-]*:") then return nil end
+  local stack = {}
+  for seg in dir:gmatch("[^/]+") do stack[#stack + 1] = seg end
+  for seg in path:gmatch("[^/]+") do
+    if seg == ".." then
+      if #stack == 0 then return nil end
+      stack[#stack] = nil
+    elseif seg ~= "." then
+      stack[#stack + 1] = seg
+    end
+  end
+  if #stack == 0 then return nil end
+  return archive:find(table.concat(stack, "/"))
+end
+
+-- `bibliography` and `csl` in meta, each path resolved from the folder `dir`:
+-- a file in the archive goes into the media bag under its archive path and
+-- the metadata names it; any other path is left as it is (a file on disk).
+local function citation_files(archive, meta, dir, loaded)
+  for _, key in ipairs({ "bibliography", "csl" }) do
+    if meta[key] ~= nil then
+      local value = meta[key]
+      local listed = is_list(value)
+      local paths = path_list(value)
+      for i, p in ipairs(paths) do
+        local name = archive_file(archive, dir, p)
+        local bytes = name and archive:read(name)
+        if bytes then
+          if not loaded[name] then
+            pandoc.mediabag.insert(name, CITE_MIME[(name:match("%.([^./]+)$") or ""):lower()], bytes)
+            loaded[name] = true
+          end
+          paths[i] = name
+        end
+      end
+      if key == "csl" or not listed then meta[key] = paths[1] else meta[key] = pandoc.List(paths) end
+    end
+  end
+  return meta
+end
+
 -- +combine: the entry point and the documents it links to, as one document
 -- (spec 5.7.2 allows a single output from them). Documents come in the order
 -- links to them first appear, depth-first from the entry point, each once.
@@ -450,7 +527,29 @@ local function combine_documents(archive, entry, read_doc, ext, collection)
   end
   -- A collection is the archive's, not its first document's: the manifest
   -- fills in its title and the rest (below).
-  return pandoc.Pandoc(blocks, collection and pandoc.Meta({}) or parsed[entry].meta)
+  local meta = collection and pandoc.Meta({}) or parsed[entry].meta
+  -- Citations need their bibliography wherever they are, so every document's
+  -- `bibliography` is kept (already resolved from its own folder), each file
+  -- once. The output has one citation style: the first `csl` named, starting
+  -- document first.
+  local bibs, seen, csl, csl_from = {}, {}, nil, nil
+  for _, path in ipairs(order) do
+    local m = parsed[path].meta
+    for _, b in ipairs(path_list(m.bibliography)) do
+      if not seen[b] then seen[b] = true; bibs[#bibs + 1] = b end
+    end
+    if m.csl ~= nil then
+      local style = stringify(m.csl)
+      if csl == nil then csl, csl_from = style, path
+      elseif style ~= csl then
+        warn(path .. " names the citation style " .. style .. "; the output uses " .. csl .. ", from " .. csl_from)
+      end
+    end
+  end
+  if #bibs == 1 and not is_list(meta.bibliography) then meta.bibliography = bibs[1]
+  elseif #bibs > 0 then meta.bibliography = pandoc.List(bibs) end
+  if csl then meta.csl = csl end
+  return pandoc.Pandoc(blocks, meta)
 end
 
 -- MDZ_DOCUMENT: the document to start from instead of the entry point, by its
@@ -499,6 +598,7 @@ function ByteStringReader(input, opts)
   -- Images: resolve against the document they're in, load from the archive
   -- into the media bag under their archive path, and point the document at it.
   local loaded = {}
+  local may_cite = false
   local function load(from, src, quiet)
     local r = archive:resolve_link(from, src)
     if r.kind ~= "internal" then
@@ -518,6 +618,10 @@ function ByteStringReader(input, opts)
     if not text then fail(terr) end
     local function here(src, quiet) return load(path, src, quiet) end
     local parsed = pandoc.read(text, fmt, opts)
+    citation_files(archive, parsed.meta, path:match("^(.*/)") or "", loaded)
+    -- Citation syntax: @key at the start of a word, or after [ ; or -, not
+    -- an email address.
+    if text:find("^@[%w_{]") or text:find("[%s%[;%-]@[%w_{]") then may_cite = true end
     if opts.extensions:includes("raw_html") then
       parsed = parsed:walk(html_to_native)
     else
@@ -587,7 +691,27 @@ function ByteStringReader(input, opts)
           .. m.pandoc.referenceDoc)
       end
     end
+    -- "pandoc": { "bibliography": "refs/paper.bib", "csl": "refs/apa.csl" },
+    -- paths from the top of the archive, for a document whose front matter
+    -- doesn't name them (the writer records them here).
+    if type(m.pandoc) == "table" then
+      local from_manifest = {}
+      for _, key in ipairs({ "bibliography", "csl" }) do
+        local v = m.pandoc[key]
+        if meta[key] == nil and (type(v) == "string" or (type(v) == "table" and #v > 0)) then
+          from_manifest[key] = v
+        end
+      end
+      citation_files(archive, from_manifest, "", loaded)
+      for key, v in pairs(from_manifest) do meta[key] = v end
+    end
     doc.meta = meta
+  end
+  -- Only Pandoc's Markdown has citation syntax; CommonMark and GFM read
+  -- [@key] as text, and --citeproc would find nothing to cite.
+  if doc.meta.bibliography ~= nil and may_cite and not fmt:match("^markdown") then
+    warn("the document names a bibliography, but citations ([@key]) are read only as Pandoc's Markdown: "
+      .. "add +pandoc (-f mdz.lua+pandoc)")
   end
 
   -- A document that starts with its own title as a heading ("# Trip Notes",
@@ -601,11 +725,37 @@ function ByteStringReader(input, opts)
     local same = function(text) return text:gsub("%s+", " "):match("^%s*(.-)%s*$"):lower() end
     if same(stringify(first.content)) == same(title) then doc.blocks:remove(1) end
   end
+  -- Tells mdz.lua's writer the document came from an archive, whatever the
+  -- file was called or if it came from stdin: writing it again packages only
+  -- the archive's own files, never a disk file a path points to (../secret.png).
+  -- Set last, so front matter can't change it.
+  doc.meta["mdz-from-archive"] = true
   return doc
 end
 
 ---------------------------------------------------------------------------
 -- Writing
+
+-- Whether a bibliography or style file holds what its extension says: CSL
+-- JSON is an array of entries, CSL YAML has a references list, a .csl is a
+-- CSL style. Credentials and settings are often .json or .yaml too, and a
+-- bibliography path that names one isn't packaged.
+local function citation_data(src, contents)
+  local ext = (src:match("%.([^./\\]+)$") or ""):lower()
+  if ext == "json" then
+    local ok, v = pcall(pandoc.json.decode, contents, false)
+    if not ok or type(v) ~= "table" then return false end
+    for k, item in pairs(v) do
+      if type(k) ~= "number" or type(item) ~= "table" or item.id == nil then return false end
+    end
+    return true
+  elseif ext == "yaml" or ext == "yml" then
+    return ("\n" .. contents):find("\nreferences:") ~= nil
+  elseif ext == "csl" then
+    return contents:find("<style", 1, true) ~= nil and contents:find("purl.org/net/xbiblio/csl", 1, true) ~= nil
+  end
+  return true
+end
 
 local function writer_format(opts)
   local ext = opts.extensions
@@ -1263,6 +1413,29 @@ function ByteStringWriter(doc, opts)
   end
   local ext = opts.extensions
   doc = reread_split_drawings(doc) or doc
+  -- Written with --citeproc, the citations and reference list are already
+  -- rendered: the text is kept, not the [@key] (below), or reading the .mdz
+  -- with --citeproc would add the references a second time.
+  -- Only citeproc's output has these classes: an empty ::: {#refs} is where
+  -- the author wants the references put, not a sign citeproc ran.
+  local cited = false
+  doc:walk({
+    Div = function(div)
+      if div.classes:includes("csl-bib-body") or div.classes:includes("csl-entry") then cited = true end
+    end,
+  })
+  -- That placeholder: GFM and CommonMark drop an empty Div, and so does
+  -- -html_formatting, so it's kept as HTML, which Pandoc's Markdown reads
+  -- back as the Div.
+  if not cited then
+    doc = doc:walk({
+      Div = function(div)
+        if div.identifier == "refs" and #div.content == 0 then
+          return pandoc.RawBlock("html", '<div id="refs"></div>')
+        end
+      end,
+    })
+  end
   -- A heading with only pictures in it (a logo Word anchored to a heading)
   -- isn't a heading: no empty entry in the outline.
   doc = doc:walk({
@@ -1290,6 +1463,30 @@ function ByteStringWriter(doc, opts)
   local files = {}
   local by_src, used = {}, {}
   local missing = {}
+  -- From an .mdz, everything the document can use is in the media bag: the
+  -- reader put the archive's files there. A path it didn't find there points
+  -- outside the archive (../secret.png), and isn't fetched from disk, so an
+  -- archive can't pull the converting computer's files into the new one.
+  -- The reader's mdz-from-archive mark says so, unless every input is a file
+  -- that isn't a ZIP: then the mark was carried into Markdown written from an
+  -- .mdz (-t markdown -s), and that file's own pictures are packaged as usual.
+  -- An archive always starts as a ZIP, so one can't turn the mark off; from
+  -- stdin it's trusted.
+  local from_archive = doc.meta["mdz-from-archive"] == true
+  local inputs = PANDOC_STATE.input_files or {}
+  if from_archive and #inputs > 0 then
+    local all_text = true
+    for _, f in ipairs(inputs) do
+      local fh = f ~= "-" and io.open(f, "rb")
+      local head = fh and fh:read(4)
+      if fh then fh:close() end
+      if not head or head == "PK\3\4" then all_text = false end
+    end
+    if all_text then from_archive = false end
+  end
+  for _, f in ipairs(inputs) do
+    if f:lower():match("%.mdz$") then from_archive = true end
+  end
 
   local function package(src, quiet)
     if by_src[src] ~= nil then return by_src[src] or nil end
@@ -1299,7 +1496,7 @@ function ByteStringWriter(doc, opts)
       return nil
     end
     local mt, contents = pandoc.mediabag.lookup(src)
-    if not contents then
+    if not contents and (not from_archive or src:match("^data:")) then
       local ok, fetched_mt, data = pcall(pandoc.mediabag.fetch, src)
       if ok then mt, contents = fetched_mt, data end
     end
@@ -1338,6 +1535,51 @@ function ByteStringWriter(doc, opts)
   for _, src in ipairs(missing) do warn("image not found, left as a link: " .. src) end
 
   local meta = doc.meta
+
+  -- The bibliography and citation style go under references/, recorded in the
+  -- manifest ("pandoc": { "bibliography": ..., "csl": ... }), since index.md
+  -- has no front matter; reading the .mdz puts them back in the metadata.
+  local images = #files
+  local cite_files = {}
+  for _, key in ipairs({ "bibliography", "csl" }) do
+    local stored = {}
+    for _, src in ipairs(path_list(meta[key])) do
+      local found = by_src[src]
+      if found == nil and not CITE_MIME[(src:match("%.([^./\\]+)$") or ""):lower()] then
+        warn(key .. " file not packaged, not a bibliography or citation style (.bib, .bibtex, .json, .yaml, "
+          .. ".yml, .ris, .csl): " .. src)
+        found = false
+        by_src[src] = false
+      end
+      if found == nil then
+        local _, contents = pandoc.mediabag.lookup(src)
+        if not contents and not from_archive and not src:match("^[a-zA-Z][a-zA-Z0-9+.-]+:") then
+          local ok, _, data = pcall(pandoc.mediabag.fetch, src)
+          if ok then contents = data end
+        end
+        if contents and not citation_data(src, contents) then
+          warn(key .. " file not packaged, its contents aren't a bibliography or citation style: " .. src)
+          found = false
+        elseif contents then
+          local name = image_name(src)
+          local base, dot = name:match("^(.*)(%.[^.]+)$")
+          local candidate, n = "references/" .. name, 1
+          while used[candidate] do n = n + 1; candidate = "references/" .. base .. "-" .. n .. dot end
+          used[candidate] = true
+          files[#files + 1] = { path = candidate, data = contents }
+          found = candidate
+        else
+          warn(key .. " file not found, not packaged: " .. src)
+          found = false
+        end
+        by_src[src] = found
+      end
+      if found then stored[#stored + 1] = found end
+    end
+    if #stored > 0 then
+      cite_files[key] = (key == "csl" or (#stored == 1 and not is_list(meta[key]))) and stored[1] or stored
+    end
+  end
   local title = meta.title and stringify(meta.title) or nil
   if title == "" then title = nil end
 
@@ -1355,6 +1597,19 @@ function ByteStringWriter(doc, opts)
   -- A figure holding just an image becomes a plain image paragraph instead,
   -- with its caption, if it has one, as a paragraph under it.
   local format = writer_format(opts)
+  if cited then
+    doc = doc:walk({ Cite = function(cite) return cite.content end })
+  -- GFM and CommonMark have no citations either, and would escape [@key] as
+  -- text; it's kept as Pandoc writes it, so reading with +pandoc finds it.
+  elseif format ~= "markdown" then
+    doc = doc:walk({
+      Cite = function(cite)
+        local md = pandoc.write(pandoc.Pandoc({ pandoc.Plain({ cite }) }), "markdown",
+          pandoc.WriterOptions({ wrap_text = "wrap-none" }))
+        return pandoc.RawInline(format, (md:gsub("%s+$", "")))
+      end,
+    })
+  end
   if format ~= "markdown" then
     doc = doc:walk({
       Figure = function(fig)
@@ -1383,7 +1638,7 @@ function ByteStringWriter(doc, opts)
   if markdown:sub(-1) ~= "\n" then markdown = markdown .. "\n" end
   table.insert(files, 1, { path = "index.md", text = markdown })
   if ext:includes("notes") then
-    files[#files + 1] = { path = NOTES_PATH, text = conversion_notes(doc, ext, #files - 1) }
+    files[#files + 1] = { path = NOTES_PATH, text = conversion_notes(doc, ext, images) }
   end
 
   local extra = {}
@@ -1413,6 +1668,7 @@ function ByteStringWriter(doc, opts)
     for _, k in ipairs(list) do local s = stringify(k); if s ~= "" then kw[#kw + 1] = s end end
     if #kw > 0 then extra.keywords = kw end
   end
+  if next(cite_files) then extra.pandoc = cite_files end
 
   local bytes, err = mdzip.create({
     files = files,

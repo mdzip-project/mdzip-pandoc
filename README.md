@@ -26,7 +26,9 @@ Tested with Pandoc 3.13 (Lua 5.4).
 - A document split over **several files** (a document-mode archive whose entry point links to its chapters) is converted as just the entry point, with a warning, unless you add `+combine`: see [Several files as one document](#several-files-as-one-document).
 - A **project-mode** archive, a collection of separate documents, is converted one document at a time: the entry point, with a warning naming how many were left out, or the one you name. `+combine` makes the whole collection one file, each document a part of its own: see [A project as one file](#a-project-as-one-file).
 - **Images** are read from inside the archive, never from the web or from files next to the archive, and go into Pandoc's media bag. So Word, EPUB and PDF output include them, and HTML does with `--embed-resources` (or `--extract-media`). This covers Markdown images and `<img>` tags in raw HTML, including ones in a document in a subfolder.
+- **Bibliographies and citation styles** the front matter names (`bibliography`, `csl`) are read from inside the archive, so `--citeproc` builds the references with nothing extracted: see [Citations](#citations).
 - The archive's **manifest** fills in metadata the document doesn't set itself: `title`, `author`, `lang`, `description`, `keywords` and `cover`. `cover` is the path of the manifest's cover picture in the media bag; in HTML, `mdz-images.lua` turns it into a link preview picture (see below).
+- The metadata field `mdz-from-archive` (`true`) says the document was read from an archive. `mdz.lua`'s writer uses it to package only the archive's own files (see [Writing an `.mdz`](#writing-an-mdz)). Pandoc keeps it in other output, like `mdz-reference-doc`: a Word document property, a line in Markdown written with `-s`. Markdown written that way and packaged again (`pandoc edited.md -t mdz.lua`) is treated as Markdown: the mark is ignored when the input files aren't ZIP archives, and the pictures it uses are packaged as usual. Deleting the line does the same.
 - When the document starts with its title as a level-1 heading (`# Trip Notes`, with the title `Trip Notes`), that heading is left out: Pandoc shows the title as a title block above the document (Word's Title style, a web page's title header), so it would appear twice. A different first heading stays.
 - A damaged or invalid archive stops Pandoc with the MDZip error code, for example `ERR_ENTRYPOINT_MISSING` or `ERR_ZIP_INVALID`.
 
@@ -66,7 +68,7 @@ With `+combine`, the entry point and every document it links to become one docum
 - **Links** between the documents become links inside the result: `chapters/install.md#windows` points to that heading, and works in Word too. To keep identifiers apart, each document's headings get a prefix made from its path (`chapters-install--windows`), except in the entry point, whose identifiers stay as they are. Each document is wrapped in a section whose identifier is the prefix alone (`chapters-install`), with class `mdz-document`.
 - **Images** are found relative to the document they're in.
 - **`+pagebreaks`** starts each document after the first on a new page, in Word, PDF (LaTeX) and printed HTML. In Word you can get the same from a [reference document](https://pandoc.org/MANUAL.html#option--reference-doc) whose Heading 1 style starts a new page.
-- **Metadata** comes from the entry point (and the manifest); front matter in the other documents is ignored.
+- **Metadata** comes from the entry point (and the manifest); front matter in the other documents is ignored, except for citations: every document's `bibliography` is kept, so each one's citations find their references, and the first `csl` named is the output's citation style (see [Citations](#citations)).
 
 ### A project as one file
 
@@ -78,6 +80,30 @@ A project-mode archive is a set of separate documents, which the spec says mustn
 
 - **Order:** the entry point (or the document named in `MDZ_DOCUMENT`) and the documents it links to, as above, then the ones nothing links to, sorted by path. No warning: they're all part of the project.
 - **Metadata** comes from the manifest (the project's title, author and so on), not from the first document.
+
+### Citations
+
+An `.mdz` can carry its bibliography and citation style, so a paper shared as one file builds its references anywhere:
+
+```sh
+pandoc -f mdz.lua+pandoc --citeproc paper.mdz -o paper.docx
+```
+
+with front matter in the document like:
+
+```yaml
+---
+bibliography: refs/paper.bib
+csl: refs/apa.csl
+---
+```
+
+- `bibliography` names one file or a list: BibTeX or BibLaTeX (`.bib`, `.bibtex`), CSL JSON (`.json`), CSL YAML (`.yaml`) or RIS (`.ris`). `csl` names a [citation style](https://citationstyles.org) (`.csl`). The files are found relative to the document's folder in the archive, as images are, and Pandoc reads them from inside the archive.
+- A path that isn't in the archive (one on disk, absolute or relative to where you run Pandoc, or a URL) is left as it is, so a bibliography on disk works as before.
+- **`--citeproc` is yours to give.** A reader can't turn it on, and without it the citations stay as they are.
+- **Citations need `+pandoc`.** Only Pandoc's Markdown has citation syntax (`[@doe2020, p. 3]`, `@doe2020`); read as CommonMark, the default, they're plain text. When the document names a bibliography and seems to cite, reading it without `+pandoc` warns.
+- The manifest can name them instead, from the top of the archive, for a document whose front matter doesn't: `"pandoc": { "bibliography": "references/paper.bib", "csl": "references/apa.csl" }`. That's where `mdz.lua` records them when it writes an `.mdz`. Like `referenceDoc` below, the `pandoc` field is mdzip-pandoc's, not part of the MDZip spec.
+- With `+combine`, see [Several files as one document](#several-files-as-one-document): every document's bibliography is used, and one citation style.
 
 ### Word styles carried in the `.mdz`
 
@@ -106,6 +132,8 @@ pandoc -f mdz.lua guide.mdz -t docx.lua -o guide.docx
 - The document becomes `index.md`, in GitHub-Flavored Markdown by default (`-t mdz.lua+pandoc` writes Pandoc's Markdown, `+commonmark` CommonMark).
 - Every image Pandoc can find is packaged under `images/`, keeping its file name, and the document's links are rewritten to match. That includes images on disk, images Pandoc read out of a Word or EPUB file, and `data:` URIs. An image used twice is stored once; two different images with the same name get `-2`, `-3` and so on.
 - Web images (`https:`) stay links. An image that can't be found stays as written, with a warning.
+- The **bibliography and citation style** (`bibliography`, `csl` in the metadata, or `--bibliography` and `--csl`) are packaged under `references/`, keeping their file names, and recorded in the manifest's `pandoc` field, so reading the `.mdz` with `--citeproc` finds them (see [Citations](#citations)). Only bibliography and style files are packaged: `.bib`, `.bibtex`, `.ris`, and `.json`, `.yaml`, `.yml` and `.csl` files whose contents are CSL data (a JSON array of entries, YAML with a `references` list, a CSL style). Settings and credentials often use those extensions too, so anything else, or a file that can't be found, isn't packaged, with a warning. Citations are kept as Pandoc writes them (`[@doe2020, p. 3]`), not escaped, so `-f mdz.lua+pandoc` reads them as citations. Written with `--citeproc`, the citations and reference list are already rendered: that text is kept instead, so reading the `.mdz` with `--citeproc` doesn't add the references twice. An empty `::: {#refs}` (where the references should go) is kept as `<div id="refs"></div>`, which `+pandoc` reads back as the same placeholder.
+- **From an `.mdz`** (`-f mdz.lua ... -t mdz.lua`), whatever the file is called and from stdin too, only the archive's own files are packaged. A picture or bibliography path that points outside the archive (`../secret.png`, an absolute path) is left as written, with a warning, and never read from disk, so an archive can't pull files from the converting computer into the new one.
 - The manifest records the title, the first author, `lang`, `description` and `keywords` from the document's metadata. The title is also added as a heading when the document has no level-1 heading, since Markdown output doesn't keep metadata.
 - Pandoc has to write to a file: use `-o name.mdz`.
 - A link inside a link, as in a Word table of contents, keeps the inner one's text: Markdown has no nested links.

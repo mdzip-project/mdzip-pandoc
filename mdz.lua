@@ -1467,8 +1467,24 @@ function ByteStringWriter(doc, opts)
   -- reader put the archive's files there. A path it didn't find there points
   -- outside the archive (../secret.png), and isn't fetched from disk, so an
   -- archive can't pull the converting computer's files into the new one.
+  -- The reader's mdz-from-archive mark says so, unless every input is a file
+  -- that isn't a ZIP: then the mark was carried into Markdown written from an
+  -- .mdz (-t markdown -s), and that file's own pictures are packaged as usual.
+  -- An archive always starts as a ZIP, so one can't turn the mark off; from
+  -- stdin it's trusted.
   local from_archive = doc.meta["mdz-from-archive"] == true
-  for _, f in ipairs(PANDOC_STATE.input_files or {}) do
+  local inputs = PANDOC_STATE.input_files or {}
+  if from_archive and #inputs > 0 then
+    local all_text = true
+    for _, f in ipairs(inputs) do
+      local fh = f ~= "-" and io.open(f, "rb")
+      local head = fh and fh:read(4)
+      if fh then fh:close() end
+      if not head or head == "PK\3\4" then all_text = false end
+    end
+    if all_text then from_archive = false end
+  end
+  for _, f in ipairs(inputs) do
     if f:lower():match("%.mdz$") then from_archive = true end
   end
 

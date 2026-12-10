@@ -1021,6 +1021,14 @@ pandoc.system.with_temporary_directory("mdz-lua-tests", function(tmp)
       .. " < " .. q(t("sneaky.mdz")))
     lacks(read_file(t("stdin-out.mdz")), "TOP SECRET", "from stdin")
     has(zip_names(read_file(t("stdin-out.mdz"))), "index.md", "stdin was read")
+    -- .mdz to Markdown with -s carries the mark; edited and packaged again,
+    -- the Markdown file's own pictures are packaged as usual.
+    pandoc_ok("-f mdz.lua " .. q(t("sample.mdz")) .. " -t markdown -s -o " .. q(t("sub/edited.md")))
+    has(read_file(t("sub/edited.md")), "mdz-from-archive: true", "the mark in the Markdown")
+    write_file(t("sub/photo.png"), PNG)
+    write_file(t("sub/edited.md"), read_file(t("sub/edited.md")) .. "\n![me](photo.png)\n")
+    pandoc_ok("--resource-path=" .. q(t("sub")) .. " " .. q(t("sub/edited.md")) .. " -t mdz.lua -o " .. q(t("edited.mdz")))
+    has(zip_names(read_file(t("edited.mdz"))), "images/photo.png", "a picture added after")
     -- The same picture from a Markdown file is packaged as before.
     write_file(t("sub/plain.md"), "![x](../secret.png)\n")
     pandoc_ok("--resource-path=" .. q(t("sub")) .. " " .. q(t("sub/plain.md")) .. " -t mdz.lua -o " .. q(t("plain.mdz")))

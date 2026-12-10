@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.10.0] - 2026-12-09
 
 - Reading: an `.mdz` can carry its bibliography and citation style. The `bibliography` (`.bib`, `.bibtex`, CSL JSON `.json`, CSL YAML `.yaml`, RIS `.ris`) and `csl` files the front matter names are found relative to the document's folder in the archive and read from there, so `pandoc -f mdz.lua+pandoc --citeproc paper.mdz -o paper.docx` builds the references with nothing extracted. Paths not in the archive are left as they are, so a bibliography on disk still works. The manifest can name them too (`"pandoc": { "bibliography": ..., "csl": ... }`). Citations need `+pandoc`, Pandoc's Markdown; a document that names a bibliography and is read without it warns. `--citeproc` is still given on the command line. Asked for by iandol in jgm/pandoc discussions/12084 (#5).
 - Reading with `+combine`: every document's `bibliography` is kept, each resolved from its own folder, so a chapter's citations find their references; the first `csl` named is the citation style, with a warning when another document names a different one. Other front matter in the other documents is still ignored.
